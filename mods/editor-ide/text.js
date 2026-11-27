@@ -180,6 +180,29 @@ export function findMatch(text, term, selection, previous = false) {
   return start < 0 ? null : { start: start, end: start + term.length };
 }
 
+export function replaceLiteral(base, text, term, replacement, range = null) {
+  if (!term) return { text, count: 0 };
+  let count = 0;
+  if (range) {
+    count = Number(text.slice(range.start, range.end) === term);
+  } else {
+    for (let index = text.indexOf(term); index >= 0; ) {
+      count++;
+      index = text.indexOf(term, index + term.length);
+    }
+  }
+  if (!count || term === replacement) return { text, count: 0 };
+  const size = (value) => bytesUTF8(serializeText(base, value));
+  const projected = size(text) + count * (size(replacement) - size(term));
+  if (projected > LIMIT || replacement.includes("\0")) {
+    throw new Error("Text must be 1 MiB or less and contain no NUL characters.");
+  }
+  const output = range
+    ? text.slice(0, range.start) + replacement + text.slice(range.end)
+    : text.replaceAll(term, () => replacement);
+  return { text: output, count };
+}
+
 export function indentation(path, text) {
   const sample = text.slice(0, 20000);
   const pattern = /^(\t+| +)\S/gm;

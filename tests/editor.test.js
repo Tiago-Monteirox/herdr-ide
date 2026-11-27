@@ -18,6 +18,7 @@ import {
   normalizeRequest,
   normalizeSession,
   prepareText,
+  replaceLiteral,
   serializeText,
 } from "../mods/editor-ide/text.js";
 import { formatSteps, toolOutput } from "../mods/editor-ide/format.js";
@@ -111,6 +112,32 @@ test("wraps literal search at both ends", () => {
   assert.deepEqual(findMatch(text, "🐕.", second), first);
   assert.deepEqual(findMatch(text, "🐕.", first, true), second);
   assert.equal(findMatch(text, "Fido", second), null);
+});
+
+test("replaces a selected occurrence or every literal case-sensitive match", () => {
+  const base = prepareText("🐕. 🐕. . a A aa\r\n");
+  assert.deepEqual(replaceLiteral(base, base.text, "🐕.", "$&", { start: 4, end: 7 }), {
+    text: "🐕. $& . a A aa\n",
+    count: 1,
+  });
+  assert.deepEqual(replaceLiteral(base, "aaaaa", "aa", "-"), { text: "--a", count: 2 });
+  assert.deepEqual(replaceLiteral(base, "foo FOO foo", "foo", ""), {
+    text: " FOO ",
+    count: 2,
+  });
+  assert.deepEqual(replaceLiteral(base, "abc", "", "x"), { text: "abc", count: 0 });
+  assert.deepEqual(replaceLiteral(base, "abc", "a", "x", { start: 1, end: 2 }), {
+    text: "abc",
+    count: 0,
+  });
+});
+
+test("bounds Replace All by the saved byte size without expanding the draft", () => {
+  const base = prepareText("a\r\na\r\n");
+  const { text } = replaceLiteral(base, base.text, "a", "🐕");
+  assert.equal(serializeText(base, text), "🐕\r\n🐕\r\n");
+  assert.throws(() => replaceLiteral(base, "xx", "x", "\n".repeat(300000)), /1 MiB/);
+  assert.throws(() => replaceLiteral(base, "xx", "x", "\0"), /NUL/);
 });
 
 test("retains other layout blocks and the original Files panel", () => {

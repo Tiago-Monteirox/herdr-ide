@@ -43,6 +43,7 @@ back to the stock layout, run `herdr-app do layout.switch --name main`.
 | --------- | ---------------------------------------------------------- |
 | ⌘S        | Save                                                       |
 | ⌘F        | Find text in the file. Press Enter to select the match     |
+| ⌥⌘F       | Find and replace in the current file                       |
 | ⌘G / ⇧⌘G  | Find the next or previous match with the search field open |
 | ⌃G        | Go to a line or a line and column, such as `42:7`          |
 | ⌘\        | Split the editor to the right                              |
@@ -56,6 +57,11 @@ back to the stock layout, run `herdr-app do layout.switch --name main`.
 The toolbar has icons for **Find**, **Format document**, **Git Diff**, **Reload from
 disk**, and **Open in VS Code**. Open file tabs are restored with their editor pane.
 Drafts live in memory, and closing an unsaved editor tab asks for confirmation.
+
+Open the arrow beside **Find in file** or press `⌥⌘F` to show **Replace with**. Use
+**Replace** to change the selected or next match, or **Replace All** to change every
+match in the current file. Find and replace use literal, case-sensitive text. An empty
+replacement removes the match. Each action is one undo step (`⌘Z`). Use `⌘S` to save.
 
 Use **Aa** in an editor toolbar to increase, decrease, or reset the text size. The
 preference applies to code and diffs in all editor groups. The terminal and agent panes

@@ -32,6 +32,7 @@ import {
   indentation,
   language,
   lineOffset,
+  replaceLiteral,
   serializeText,
 } from "./text.js";
 import { matchesSuggestion, PROVIDERS } from "./suggestions.js";
@@ -46,6 +47,14 @@ const isDirty = (doc) =>
   );
 const markdown = (doc) => /^(md|markdown|mdx)$/.test(extension(doc.file));
 const isWritable = (disk) => typeof disk?.original === "string" && !disk.readOnlyReason;
+const canReplace = (doc) =>
+  Boolean(
+    doc?.state &&
+    !doc.base.readOnlyReason &&
+    !doc.loading &&
+    !doc.saving &&
+    !doc.formatting,
+  );
 const sameDisk = (a, b) =>
   a?.original === b.original &&
   a?.readOnlyReason === b.readOnlyReason &&
@@ -166,6 +175,11 @@ export class EditorGroup {
     if (!readOnly)
       state.on("change", (_event, cx) => {
         const dirty = isDirty(doc);
+        const field = doc.group.doc === doc ? doc.group.field : null;
+        if (field?.replaceStatus && field.replaceStatus.draft !== state.value()) {
+          field.replaceStatus = null;
+          cx.notify();
+        }
         if (dirty !== doc.dirty || doc.mode === "markdown") {
           doc.dirty = dirty;
           cx.notify();
@@ -402,6 +416,7 @@ export class EditorGroup {
       if (this.field?.input !== input) return;
       this.field.error = "";
       this.field.selection = null;
+      this.field.replaceStatus = null;
       cx.notify();
     });
     this.focusLater(cx);
@@ -424,6 +439,7 @@ export class EditorGroup {
       }
     } else {
       if (!input) return;
+      field.replaceStatus = null;
       const cursor = state.selected_range();
       const origin = field.selection || { start: cursor.start, end: cursor.start };
       const result = findMatch(text, input, origin, previous);
@@ -440,7 +456,89 @@ export class EditorGroup {
 
   closeField() {
     this.field?.input.release();
+    this.field?.replaceInput?.release();
     this.field = null;
+  }
+
+  showReplace(open, cx) {
+    if (open && !canReplace(this.doc)) return;
+    if (this.field?.kind !== "search") this.openField("search", cx);
+    const field = this.field;
+    if (!field) return;
+    if (open) {
+      if (!field.replaceInput) {
+        field.replaceInput = InputState.new({ placeholder: "Replace with" });
+        field.replaceInput.on("submit", (_event, cx) => this.replaceMatches(false, cx));
+        field.replaceInput.on("change", (_event, cx) => {
+          if (this.field !== field) return;
+          field.error = "";
+          field.replaceStatus = null;
+          cx.notify();
+        });
+      }
+    } else {
+      field.replaceInput?.release();
+      field.replaceInput = null;
+    }
+    field.error = "";
+    field.replaceStatus = null;
+    cx.timer.after(16, () => {
+      if (this.field !== field || !this.host.hasFocus()) return;
+      const input = field.input.value()
+        ? (field.replaceInput ?? field.input)
+        : field.input;
+      input.focus();
+    });
+    cx.notify();
+  }
+
+  replaceMatches(all, cx) {
+    const { doc, field } = this;
+    if (!field?.replaceInput || !canReplace(doc)) return;
+    const state = doc.state;
+    const term = field.input.value();
+    const replacement = field.replaceInput.value().replace(/\r\n?/g, "\n");
+    field.error = "";
+    field.replaceStatus = null;
+    try {
+      if (!term) throw new Error("Enter text to find.");
+      if (term === replacement) throw new Error("Replacement matches the search text.");
+      const text = state.value();
+      const cursor = state.selected_range();
+      let range = null;
+      if (!all) {
+        range =
+          text.slice(cursor.start, cursor.end) === term
+            ? cursor
+            : findMatch(text, term, cursor);
+        if (!range) throw new Error("No matches");
+      }
+      const { text: output, count } = replaceLiteral(
+        doc.base,
+        text,
+        term,
+        replacement,
+        range,
+      );
+      if (!count) throw new Error("No matches");
+
+      state.set_selected_range(range ?? { start: 0, end: text.length });
+      state.replace(range ? replacement : output);
+      const caret = range
+        ? range.start + replacement.length
+        : Math.min(cursor.start, output.length);
+      const origin = { start: caret, end: caret };
+      const next = range && findMatch(output, term, origin);
+      field.selection =
+        next && (next.start < range.start || next.start >= caret) ? next : null;
+      state.set_selected_range(field.selection ?? origin);
+      state.focus();
+      doc.dirty = isDirty(doc);
+      field.replaceStatus = { count, draft: output };
+    } catch (error) {
+      field.error = errorMessage(error);
+    }
+    cx.notify();
   }
 
   closeComparison() {
@@ -578,6 +676,8 @@ export class EditorGroup {
       this.host.resetFontSize(cx);
     } else if (shortcut && key === "s") this.save(doc, cx);
     else if (shortcut && key === "f") this.openField("search", cx);
+    else if (m.platform && m.alt && !m.control && !m.shift && key === "f")
+      this.showReplace(true, cx);
     else if (
       m.platform &&
       !m.alt &&
@@ -874,6 +974,46 @@ export class EditorGroup {
       );
   }
 
+  fieldInput(input, t) {
+    return Input.new(input)
+      .flex_1()
+      .min_w(100)
+      .h(27)
+      .px(7)
+      .bg(t.background)
+      .text_color(t.foreground);
+  }
+
+  renderReplace(field, doc, t) {
+    const row = h_flex()
+      .flex_wrap()
+      .gap(4)
+      .px(8)
+      .pb(5)
+      .items_center()
+      .flex_none()
+      .bg(t.raised)
+      .child(this.fieldInput(field.replaceInput, t));
+    if (!canReplace(doc)) return row;
+    return row
+      .child(
+        this.button(
+          "ide-replace",
+          "Replace",
+          (cx) => this.replaceMatches(false, cx),
+          t,
+        ),
+      )
+      .child(
+        this.button(
+          "ide-replace-all",
+          "Replace All",
+          (cx) => this.replaceMatches(true, cx),
+          t,
+        ),
+      );
+  }
+
   renderTabs(t) {
     const active = this.host.activeGroup === this;
     return h_flex()
@@ -1120,15 +1260,23 @@ export class EditorGroup {
           .items_center()
           .flex_none()
           .bg(t.raised)
-          .child(
-            Input.new(field.input)
-              .flex_1()
-              .min_w(100)
-              .h(27)
-              .px(7)
-              .bg(t.background)
-              .text_color(t.foreground),
+          .when(field.kind === "search" && !doc.base?.readOnlyReason, (el) =>
+            el.child(
+              this.iconButton(
+                t,
+                "ide-toggle-replace",
+                field.replaceInput ? "Hide Replace" : "Show Replace (⌥⌘F)",
+                svg(
+                  field.replaceInput
+                    ? "mods/workspace-chrome/chevron-down.svg"
+                    : "mods/workspace-chrome/chevron-right.svg",
+                ).size(14),
+                (cx) => this.showReplace(!field.replaceInput, cx),
+                Boolean(field.replaceInput),
+              ).disabled(!field.replaceInput && !canReplace(doc)),
+            ),
           )
+          .child(this.fieldInput(field.input, t))
           .when(field.kind === "search", (el) =>
             el.child(
               this.button(
@@ -1165,6 +1313,20 @@ export class EditorGroup {
             el.child(div().text_color(t.ansi3).child(field.error)),
           ),
       );
+    if (field?.replaceInput && !doc.base?.readOnlyReason) {
+      panel.child(this.renderReplace(field, doc, t));
+      if (field.replaceStatus) {
+        const { count } = field.replaceStatus;
+        panel.child(
+          div()
+            .px(8)
+            .pb(5)
+            .bg(t.raised)
+            .text_color(t.muted)
+            .child(count === 1 ? "Replaced 1 match." : `Replaced ${count} matches.`),
+        );
+      }
+    }
     if (field?.kind === "suggestion") {
       panel.child(
         v_flex()
