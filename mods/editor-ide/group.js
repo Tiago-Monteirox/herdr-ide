@@ -532,7 +532,12 @@ export class EditorGroup {
 
   editor(state) {
     // Troca apenas o estilo, sem recriar o estado nativo nem perder o histórico.
-    return Editor.new(state).text_size(this.host.fontSize).flex_1().min_h(0).w_full();
+    return Editor.new(state)
+      .text_size(this.host.fontSize)
+      .pl(6)
+      .flex_1()
+      .min_h(0)
+      .w_full();
   }
 
   iconButton(t, id, label, icon, handler, active = false) {
