@@ -1,0 +1,13 @@
+{
+  "name": "herdr-ide-editor",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "npm run check:lines && node --test",
+    "check:lines": "node scripts/check-lines.js",
+    "install:herdr": "node scripts/install.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
