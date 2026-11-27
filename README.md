@@ -51,6 +51,7 @@ back to the stock layout, run `herdr-app do layout.switch --name main`.
 | ⌘⌥0       | Reset the editor text size to the Herdr default            |
 | ⇧⌥F       | Run the configured formatting steps on the draft           |
 | ⇧⌘V       | Toggle Markdown preview                                    |
+| ⇧⌘I       | Open the AI suggestion prompt                              |
 
 The toolbar has icons for **Find**, **Format document**, **Git Diff**, **Reload from
 disk**, and **Open in VS Code**. Open file tabs are restored with their editor pane.
@@ -76,6 +77,20 @@ confirmation.
 **Git Diff** shows saved changes against `HEAD`, including staged changes. Additions are
 green, removals are red, and **Copy diff** copies the patch. New files appear as
 additions.
+
+### AI suggestions
+
+Select code to replace, or place the cursor where you want to insert code. Click **✦**
+or press `⇧⌘I`, describe the change, then choose **Ask Codex** or **Ask Claude Code**.
+The chosen CLI receives your request, the filename, and the selection with nearby draft
+text. Both CLIs use their existing sign-in and need to be installed separately. This
+workflow was tested with Codex CLI `0.172.0` and Claude Code `2.1.326`.
+
+Review the red and green diff, then choose **Apply to draft** or **Discard**. Applying
+is one undo step. Use `⌘S` to save. Generate another suggestion if the draft or the file
+on disk changes before you apply. Suggestions are available in writable local files.
+
+### File formats
 
 The native editor highlights Python, JavaScript, JSON, and other available grammars.
 TypeScript uses the JavaScript grammar. Uniform CRLF is preserved. Remote files and

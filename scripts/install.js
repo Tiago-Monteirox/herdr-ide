@@ -26,6 +26,7 @@ const EDITOR_FILES = [
   "text.js",
   "format.js",
   "group.js",
+  "suggestions.js",
 ];
 const FILES_FILES = [
   "open.js",

@@ -14,6 +14,7 @@ import {
 import { notify, settings, theme, writeTextFile } from "herdr";
 import {
   openExternal,
+  generateSuggestion,
   gitDiff,
   formatDocument,
   readDocument,
@@ -33,6 +34,7 @@ import {
   lineOffset,
   serializeText,
 } from "./text.js";
+import { matchesSuggestion, PROVIDERS } from "./suggestions.js";
 
 const SEARCH_ICON = "mods/workspace-chrome/search.svg";
 const RELOAD_ICON = "frame/settings/refresh.svg";
@@ -48,6 +50,26 @@ const sameDisk = (a, b) =>
   a?.original === b.original &&
   a?.readOnlyReason === b.readOnlyReason &&
   a?.error === b.error;
+const canSuggest = (doc) =>
+  Boolean(
+    doc?.state &&
+    !doc.base.readOnlyReason &&
+    !doc.machine &&
+    !doc.disk &&
+    !doc.loading &&
+    !doc.saving &&
+    !doc.formatting &&
+    !doc.suggesting,
+  );
+
+function setComparisonPatch(comparison, patch) {
+  comparison.patch = patch;
+  comparison.lines = diffLines(patch);
+  comparison.maxColumns = comparison.lines.reduce(
+    (max, line) => Math.max(max, line.text.length),
+    0,
+  );
+}
 
 export class EditorGroup {
   constructor(host, id, cx) {
@@ -354,15 +376,28 @@ export class EditorGroup {
 
   openField(kind, cx) {
     if (!this.doc?.state) return;
+    if (kind === "suggestion" && !canSuggest(this.doc)) return;
     if (this.field?.kind === kind) return this.field.input.focus();
     this.doc.mode = "code";
     this.closeComparison();
     this.closeField();
-    const input = InputState.new({
-      placeholder: kind === "search" ? "Find in file" : "Line or line:column",
-    });
+    const placeholder = {
+      search: "Find in file",
+      line: "Line or line:column",
+      suggestion: "Describe the change",
+    }[kind];
+    const input = InputState.new({ placeholder });
     this.field = { kind, input, error: "", selection: null };
-    input.on("submit", (event, cx) => this.useField(cx, event.shift));
+    if (kind === "suggestion") {
+      const { state, base, revision } = this.doc;
+      this.field.snapshot = {
+        state,
+        base,
+        revision,
+        draft: state.value(),
+        range: state.selected_range(),
+      };
+    } else input.on("submit", (event, cx) => this.useField(cx, event.shift));
     input.on("change", (_event, cx) => {
       if (this.field?.input !== input) return;
       this.field.error = "";
@@ -440,12 +475,7 @@ export class EditorGroup {
         const diff = await gitDiff(doc);
         if (comparison !== this.comparison) return;
         if (diff) {
-          comparison.patch = diff.slice(0, 180000);
-          comparison.lines = diffLines(comparison.patch);
-          comparison.maxColumns = comparison.lines.reduce(
-            (max, line) => Math.max(max, line.text.length),
-            0,
-          );
+          setComparisonPatch(comparison, diff.slice(0, 180000));
           comparison.message = diff.length > 180000 ? "Diff truncated." : "";
         } else comparison.message = "No Git changes for this file.";
       } catch (error) {
@@ -453,6 +483,74 @@ export class EditorGroup {
       }
       cx.notify();
     });
+  }
+
+  requestSuggestion(provider, cx) {
+    const { field, doc } = this;
+    if (field?.kind !== "suggestion" || !canSuggest(doc)) return;
+    const instruction = field.input.value().trim();
+    if (!instruction) {
+      field.error = "Describe the change first.";
+      cx.notify();
+      return;
+    }
+    const { snapshot } = field;
+    if (!matchesSuggestion(doc, snapshot)) {
+      this.closeField();
+      this.focusLater(cx);
+      cx.notify();
+      return this.warn("The draft or file changed. Request a new suggestion.");
+    }
+    this.closeField();
+    const comparison = {
+      title: `${PROVIDERS[provider]} suggestion`,
+      message: "Generating suggestion…",
+      suggestion: true,
+    };
+    this.comparison = comparison;
+    doc.suggesting = true;
+    this.handle.focus();
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const result = await generateSuggestion(
+          doc.file,
+          snapshot,
+          provider,
+          instruction,
+        );
+        if (this.comparison !== comparison) return;
+        if (!matchesSuggestion(doc, snapshot)) {
+          comparison.message = "The draft or file changed. Request a new suggestion.";
+        } else if (!result) comparison.message = "The agent suggested no changes.";
+        else {
+          setComparisonPatch(comparison, result.patch);
+          comparison.edit = { doc, snapshot, replacement: result.replacement };
+          comparison.message = "";
+        }
+      } catch (error) {
+        comparison.message = errorMessage(error);
+      } finally {
+        doc.suggesting = false;
+        cx.notify();
+      }
+    });
+  }
+
+  applySuggestion(comparison, cx) {
+    if (this.comparison !== comparison || !comparison.edit) return;
+    const { doc, snapshot, replacement } = comparison.edit;
+    if (this.doc !== doc || !matchesSuggestion(doc, snapshot)) {
+      comparison.edit = null;
+      comparison.message = "The draft or file changed. Request a new suggestion.";
+      return cx.notify();
+    }
+    snapshot.state.set_selected_range(snapshot.range);
+    snapshot.state.replace(replacement);
+    doc.dirty = isDirty(doc);
+    this.closeComparison();
+    this.focusLater(cx);
+    cx.notify();
   }
 
   handleKey(event, cx) {
@@ -492,6 +590,8 @@ export class EditorGroup {
       this.openField("line", cx);
     else if (m.platform && m.shift && !m.alt && !m.control && key === "v")
       this.toggleMarkdown(doc, cx);
+    else if (m.platform && m.shift && !m.alt && !m.control && key === "i")
+      this.openField("suggestion", cx);
     else if (m.alt && !m.control && !m.platform && !m.shift && key === "z")
       this.host.toggleWrap(cx);
     else if (m.alt && m.shift && !m.control && !m.platform && key === "f")
@@ -661,6 +761,18 @@ export class EditorGroup {
           ),
         );
       }
+      if (!doc.base.readOnlyReason && !doc.machine) {
+        buttons.push(
+          this.iconButton(
+            t,
+            "ide-suggest",
+            "AI suggestion (⇧⌘I)",
+            div().text_size(16).child("✦"),
+            (cx) => this.openField("suggestion", cx),
+            this.field?.kind === "suggestion" || this.comparison?.suggestion,
+          ).disabled(!canSuggest(doc)),
+        );
+      }
       if (markdown(doc))
         buttons.push(
           button(
@@ -679,7 +791,7 @@ export class EditorGroup {
           "Git Diff",
           svg(DIFF_ICON).size(14),
           (cx) => this.showDiff(doc, cx),
-          Boolean(this.comparison?.lines),
+          Boolean(this.comparison?.lines && !this.comparison.suggestion),
         ),
       );
     buttons.push(
@@ -1027,12 +1139,14 @@ export class EditorGroup {
               ),
             ),
           )
-          .child(
-            this.button(
-              "ide-field-submit",
-              field.kind === "search" ? "↓" : "Go",
-              (cx) => this.useField(cx),
-              t,
+          .when(field.kind !== "suggestion", (el) =>
+            el.child(
+              this.button(
+                "ide-field-submit",
+                field.kind === "search" ? "↓" : "Go",
+                (cx) => this.useField(cx),
+                t,
+              ),
             ),
           )
           .child(
@@ -1051,6 +1165,37 @@ export class EditorGroup {
             el.child(div().text_color(t.ansi3).child(field.error)),
           ),
       );
+    if (field?.kind === "suggestion") {
+      panel.child(
+        v_flex()
+          .flex_none()
+          .gap(6)
+          .px(8)
+          .pb(8)
+          .bg(t.raised)
+          .child(
+            div()
+              .text_color(t.muted)
+              .child("Sends the request and nearby code to the chosen provider."),
+          )
+          .child(
+            h_flex()
+              .flex_wrap()
+              .gap(4)
+              .children(
+                Object.entries(PROVIDERS).map(([provider, label]) =>
+                  this.button(
+                    `ide-ask-${provider}`,
+                    `Ask ${label}`,
+                    (cx) => this.requestSuggestion(provider, cx),
+                    t,
+                    true,
+                  ),
+                ),
+              ),
+          ),
+      );
+    }
     if (comparison)
       return panel
         .child(
@@ -1058,11 +1203,23 @@ export class EditorGroup {
             .px(8)
             .py(4)
             .gap(8)
+            .flex_wrap()
             .items_center()
             .bg(t.chrome)
             .flex_none()
             .child(div().flex_1().child(comparison.title))
-            .when(Boolean(comparison.patch), (el) =>
+            .when(Boolean(comparison.edit), (el) =>
+              el.child(
+                this.button(
+                  "ide-apply-suggestion",
+                  "Apply to draft",
+                  (cx) => this.applySuggestion(comparison, cx),
+                  t,
+                  true,
+                ),
+              ),
+            )
+            .when(Boolean(comparison.patch) && !comparison.suggestion, (el) =>
               el.child(
                 this.button(
                   "ide-copy-diff",
@@ -1075,7 +1232,7 @@ export class EditorGroup {
             .child(
               this.button(
                 "ide-close-comparison",
-                "Back to code",
+                comparison.suggestion ? "Discard" : "Back to code",
                 (cx) => {
                   this.closeComparison();
                   this.focusLater(cx);

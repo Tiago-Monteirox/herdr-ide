@@ -1,6 +1,13 @@
-import { appHome, exec, readTextFile, writeTextFile } from "herdr";
+import { appHome, exec, home, readTextFile, writeTextFile } from "herdr";
 import { bytesUTF8, LIMIT, prepareText } from "./text.js";
 import { formatSteps, toolOutput } from "./format.js";
+import {
+  SUGGESTION_SCHEMA,
+  suggestionArgs,
+  suggestionDraft,
+  suggestionPrompt,
+  suggestionResult,
+} from "./suggestions.js";
 
 export async function readDocument({ file, machine }, preview = true) {
   try {
@@ -143,6 +150,62 @@ const GIT = [
   "core.fsmonitor=false",
 ];
 const PATCH = ["--no-ext-diff", "--no-textconv", "--no-color"];
+
+export async function generateSuggestion(file, snapshot, provider, instruction) {
+  const { base, draft, range } = snapshot;
+  const prompt = suggestionPrompt(file, draft, range, instruction);
+  const temp = await exec("/usr/bin/mktemp", ["-d", "-t", "herdr-ide-ai"]);
+  if (temp.code !== 0) throw new Error("Could not create a suggestion directory.");
+  const cwd = temp.stdout.trim();
+  const [input, schema, before, after] = [
+    "input",
+    "schema.json",
+    "draft",
+    "suggested",
+  ].map((name) => `${cwd}/${name}`);
+  try {
+    const [command] = await findTool([[provider]], cwd, [
+      `${home()}/.local/bin`,
+      "/opt/homebrew/bin",
+      "/usr/local/bin",
+    ]);
+    await writeTextFile(input, prompt, null);
+    if (provider === "codex") await writeTextFile(schema, SUGGESTION_SCHEMA, null);
+    // O agente recebe o trecho por stdin e roda fora do diretório do projeto.
+    const result = await exec(
+      "/bin/sh",
+      [
+        "-c",
+        WITH_STDIN,
+        "herdr-ide-ai",
+        input,
+        command,
+        ...suggestionArgs(provider, schema),
+      ],
+      { cwd, timeout: 90000 },
+    );
+    const replacement = suggestionResult(provider, result);
+    if (replacement === draft.slice(range.start, range.end)) return null;
+    const proposed = suggestionDraft(base, draft, range, replacement);
+    await writeTextFile(before, draft, null);
+    await writeTextFile(after, proposed, null);
+    const diff = await exec(
+      "/usr/bin/git",
+      [...GIT, "diff", ...PATCH, "--no-index", "--text", "--", "draft", "suggested"],
+      { cwd, timeout: 5000 },
+    );
+    const hunk = diff.stdout.indexOf("\n@@ ");
+    if (diff.code !== 1 || hunk < 0) throw new Error("Could not preview the change.");
+    const patch = diff.stdout.slice(hunk + 1);
+    if (patch.length > 180000 || patch.split("\n").some((line) => line.length > 4000)) {
+      throw new Error("The diff is too large to review. Try a smaller change.");
+    }
+    return { replacement, patch };
+  } finally {
+    await exec("/bin/rm", ["-f", input, schema, before, after]).catch(() => {});
+    await exec("/bin/rmdir", [cwd]).catch(() => {});
+  }
+}
 
 export async function gitDiff({ file, machine }) {
   const cwd = file.slice(0, file.lastIndexOf("/")) || "/";

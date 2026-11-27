@@ -21,6 +21,12 @@ import {
   serializeText,
 } from "../mods/editor-ide/text.js";
 import { formatSteps, toolOutput } from "../mods/editor-ide/format.js";
+import {
+  matchesSuggestion,
+  suggestionDraft,
+  suggestionPrompt,
+  suggestionResult,
+} from "../mods/editor-ide/suggestions.js";
 import { fileIcon } from "../mods/files-ide/icons.js";
 
 const STOCK_FILE_ICON =
@@ -170,9 +176,88 @@ test("upgrades the mods with a backup and preserves a customized layout", async 
     assert.equal(await readFile(layoutTarget, "utf8"), customized);
     assert.equal(await readFile(join(stockFiles, "main.js"), "utf8"), STOCK_FILES);
     assert.match(await readFile(previous, "utf8"), /class EditorIDE/);
+    assert.match(
+      await readFile(join(home, "mods", "editor-ide", "suggestions.js"), "utf8"),
+      /export function suggestionPrompt/,
+    );
   } finally {
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test("limits suggestion context to the selection and nearby draft text", () => {
+  const prefix = "x".repeat(4500);
+  const request = suggestionPrompt(
+    "/workspace/private/example.py",
+    `${prefix}old${prefix}`,
+    { start: 4500, end: 4503 },
+    "Replace the selection",
+  );
+  assert.deepEqual(JSON.parse(request.split("\n").at(-1)), {
+    file: "example.py",
+    instruction: "Replace the selection",
+    before: "x".repeat(4000),
+    selection: "old",
+    after: "x".repeat(4000),
+  });
+  assert.throws(
+    () => suggestionPrompt("x.js", "é".repeat(8100), { start: 0, end: 8100 }, "Edit"),
+    /Select a smaller section/,
+  );
+});
+
+test("accepts completed proposals from both CLIs and rejects failed turns", () => {
+  const event = {
+    type: "item.completed",
+    item: {
+      type: "agent_message",
+      text: JSON.stringify({ replacement: "let n = 2;" }),
+    },
+  };
+  const codex = (type) => ({
+    code: 0,
+    stdout: JSON.stringify(event) + "\n" + JSON.stringify({ type }) + "\n",
+  });
+  assert.equal(suggestionResult("codex", codex("turn.completed")), "let n = 2;");
+  assert.throws(() => suggestionResult("codex", codex("turn.failed")), /invalid/);
+  assert.equal(
+    suggestionResult("claude", {
+      code: 0,
+      stdout: JSON.stringify({ structured_output: { replacement: "a\r\nb" } }),
+    }),
+    "a\nb",
+  );
+  assert.throws(
+    () => suggestionResult("claude", { code: 0, stdout: '{"is_error":true}' }),
+    /invalid/,
+  );
+  assert.throws(() => suggestionResult("codex", { code: 1, stdout: "" }), /failed/);
+});
+
+test("replaces only the captured range and rejects stale suggestions", () => {
+  const base = prepareText("😀before\r\nold\r\nafter\r\n");
+  let current = base.text;
+  const state = { value: () => current };
+  const doc = { state, base, revision: 1 };
+  const start = base.text.indexOf("old");
+  const range = { start, end: start + 3 };
+  const snapshot = { ...doc, range, draft: current };
+  assert.ok(matchesSuggestion(doc, snapshot));
+  assert.equal(
+    serializeText(base, suggestionDraft(base, current, range, "new\nline")),
+    "😀before\r\nnew\r\nline\r\nafter\r\n",
+  );
+  assert.equal(
+    suggestionDraft(base, current, { start, end: start }, "new "),
+    "😀before\nnew old\nafter\n",
+  );
+  assert.throws(() => suggestionDraft(base, current, range, "\0"), /NUL/);
+  assert.equal(
+    matchesSuggestion({ ...doc, disk: { original: "changed" } }, snapshot),
+    false,
+  );
+  current += "local edit";
+  assert.equal(matchesSuggestion(doc, snapshot), false);
 });
 
 test("migrates editor panes and tabs persisted by the previous version", () => {
