@@ -24,6 +24,8 @@ back to the stock layout, run `herdr-app do layout.switch --name main`.
 
 ## Files panel
 
+- Colored icons identify source languages, configuration formats, and special names such
+  as `.gitignore`, `Dockerfile`, and `Makefile` in the tree and search.
 - Click the **Files** heading and press `Ctrl+F` or `⌘F`, or click the magnifying glass.
   Search matches names case-insensitively, including in collapsed subfolders. It shows
   up to 150 results and skips `.git`, `node_modules`, and `.venv`.

@@ -27,7 +27,14 @@ const EDITOR_FILES = [
   "format.js",
   "group.js",
 ];
-const FILES_FILES = ["open.js", "files.js", "main.js", "mod.json", "panel.js"];
+const FILES_FILES = [
+  "open.js",
+  "files.js",
+  "icons.js",
+  "main.js",
+  "mod.json",
+  "panel.js",
+];
 
 export function adaptFiles(source) {
   const edits = [
@@ -49,6 +56,11 @@ export function adaptFiles(source) {
       ".on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.show(path, cx))",
       `.on_mouse_down("right", (e, cx) => this.showContextMenu(path, entry.dir, e, cx))
         .on_click((_e, cx) => this.activateEntry(path, entry.dir, cx))`,
+    ],
+    [
+      '.child(svg(`mods/files/${entry.dir ? "folder" : "file"}.svg`)' +
+        ".size(14).flex_none().text_color(t.muted))",
+      ".child(this.entryIcon(entry.name, entry.dir, t))",
     ],
     [
       '.child(div().font_semibold().child("Files"))',
@@ -145,6 +157,7 @@ export async function install({
     await Promise.all([
       cp(join(editor, "open.js"), join(files, "open.js")),
       cp(join(PROJECT, "mods", FILES, "files.js"), join(files, "files.js")),
+      cp(join(PROJECT, "mods", FILES, "icons.js"), join(files, "icons.js")),
       cp(join(PROJECT, "mods", FILES, "panel.js"), join(files, "panel.js")),
       writeFile(join(files, "main.js"), integrated),
       writeFile(join(files, "mod.json"), '{ "place": "none", "focusable": true }\n'),

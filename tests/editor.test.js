@@ -21,12 +21,18 @@ import {
   serializeText,
 } from "../mods/editor-ide/text.js";
 import { formatSteps, toolOutput } from "../mods/editor-ide/format.js";
+import { fileIcon } from "../mods/files-ide/icons.js";
+
+const STOCK_FILE_ICON =
+  '.child(svg(`mods/files/${entry.dir ? "folder" : "file"}.svg`)' +
+  ".size(14).flex_none().text_color(t.muted))";
 
 const STOCK_FILES = `
   export default class Files extends View
   const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
   const on = f?.pane === null ?
   .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.show(path, cx))
+  ${STOCK_FILE_ICON}
   .child(div().font_semibold().child("Files"))
   .when(!this.file, el => el.child(v_flex().id("files-tree")
 `;
@@ -41,6 +47,21 @@ test("maps file extensions to native editor grammars", () => {
     ["/repo/README", "text"],
   ])
     assert.equal(language(file), token);
+});
+
+test("chooses colored icons for extensions, dotfiles, and special names", () => {
+  assert.equal(fileIcon("api.py").asset, "icons/python.svg");
+  assert.equal(fileIcon("APP.TSX").asset, "icons/tsc.svg");
+  assert.notEqual(fileIcon("app.js").tone, fileIcon("app.ts").tone);
+  assert.equal(fileIcon("config.JSONC").glyph, "{}");
+  assert.equal(fileIcon(".pre-commit-config.yaml").glyph, "!");
+  assert.equal(fileIcon(".env.example").asset, "mods/workspace-chrome/settings.svg");
+  assert.equal(fileIcon(".gitignore").asset, "icons/git.svg");
+  assert.equal(fileIcon("compose.dev.yml").asset, "icons/docker.svg");
+  assert.equal(fileIcon("GNUmakefile").asset, "icons/make.svg");
+  assert.equal(fileIcon("AGENTS.md").asset, "mods/workspace-chrome/file-text.svg");
+  assert.equal(fileIcon("archive.unknown").asset, "mods/files/file.svg");
+  assert.equal(fileIcon("looks-like-a-file.py", true).asset, "mods/files/folder.svg");
 });
 
 test("preserves uniform CRLF and detects mixed line endings", () => {
@@ -105,12 +126,13 @@ test("retains other layout blocks and the original Files panel", () => {
 });
 
 test("adapts the official Files panel and rejects incompatible source", () => {
-  const resultado = adaptFiles(STOCK_FILES);
-  assert.match(resultado, /this\.activateEntry\(path, entry\.dir, cx\)/);
-  assert.match(resultado, /this\.showContextMenu\(path, entry\.dir, e, cx\)/);
-  assert.match(resultado, /this\.renderSearch\(t\)/);
-  assert.match(resultado, /this\.headerActions\(t\)/);
-  assert.match(resultado, /withFileActions\(Files\)/);
+  const result = adaptFiles(STOCK_FILES);
+  assert.match(result, /this\.activateEntry\(path, entry\.dir, cx\)/);
+  assert.match(result, /this\.showContextMenu\(path, entry\.dir, e, cx\)/);
+  assert.match(result, /this\.entryIcon\(entry\.name, entry\.dir, t\)/);
+  assert.match(result, /this\.renderSearch\(t\)/);
+  assert.match(result, /this\.headerActions\(t\)/);
+  assert.match(result, /withFileActions\(Files\)/);
   assert.throws(
     () => adaptFiles("different API version"),
     /release changed the stock Files panel/,

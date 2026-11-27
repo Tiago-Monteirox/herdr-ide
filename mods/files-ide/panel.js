@@ -17,6 +17,7 @@ import {
   window,
 } from "herdr";
 import { MOD, openInEditor } from "./open.js";
+import { fileIcon } from "./icons.js";
 import {
   searchFiles,
   createFile,
@@ -214,6 +215,22 @@ export function withFileActions(Files) {
         );
     }
 
+    entryIcon(name, isDirectory, t) {
+      const { asset, glyph, tone } = fileIcon(name, isDirectory);
+      const color = t[tone] ?? t.muted;
+      if (asset) return svg(asset).size(14).flex_none().text_color(color);
+      return div()
+        .size(14)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .text_color(color)
+        .text_size(10)
+        .font_semibold()
+        .child(glyph);
+    }
+
     renderSearch(t) {
       const search = this.search;
       const text =
@@ -273,10 +290,18 @@ export function withFileActions(Files) {
                     this.showContextMenu(path, false, e, cx),
                   )
                   .on_click((_e, cx) => this.openEntry(path, cx))
-                  .child(div().truncate().child(basename(path)))
+                  .child(
+                    h_flex()
+                      .gap(7)
+                      .items_center()
+                      .min_w(0)
+                      .child(this.entryIcon(basename(path), false, t))
+                      .child(div().flex_1().min_w(0).truncate().child(basename(path))),
+                  )
                   .when(Boolean(parentPath(path)), (el) =>
                     el.child(
                       div()
+                        .pl(21)
                         .truncate()
                         .text_size(11)
                         .text_color(t.dim)
